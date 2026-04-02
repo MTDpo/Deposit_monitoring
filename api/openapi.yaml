@@ -12,12 +12,101 @@ tags:
   - name: Auth
   - name: Users
   - name: Catalog
+  - name: Recommendations
   - name: Deposits
   - name: Dashboard
   - name: Admin
   - name: Health
 
 paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Регистрация (возвращает JWT)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        '201':
+          description: Создан, токен в теле
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          description: Некорректные данные
+        '409':
+          description: Email занят
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Вход (JWT)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: Неверные учётные данные
+
+  /deposits:
+    get:
+      tags: [Deposits]
+      summary: Список вкладов пользователя
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Массив deposits
+        '401':
+          description: Нет токена
+    post:
+      tags: [Deposits]
+      summary: Добавить вклад (с product_id или вручную)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserDepositRequest'
+      responses:
+        '201':
+          description: Создан
+        '400':
+          description: Ошибка валидации или продукта
+
+  /analytics:
+    get:
+      tags: [Dashboard]
+      summary: Аналитика вкладов (RUB) — баланс, прогноз дохода 1/3/6/12 мес, разбивка по банкам
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Отчёт (см. DepositAnalyticsReport)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositAnalyticsReport'
+
   /health:
     get:
       tags: [Health]
@@ -34,48 +123,6 @@ paths:
           description: OK
         '503':
           description: Не готово
-
-  /auth/register:
-    post:
-      tags: [Auth]
-      summary: Регистрация
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
-      responses:
-        '201':
-          description: Создан
-        '409':
-          description: Email занят
-
-  /auth/login:
-    post:
-      tags: [Auth]
-      summary: Вход
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-      responses:
-        '200':
-          description: Токены / сессия
-        '401':
-          description: Неверные учётные данные
-
-  /auth/refresh:
-    post:
-      tags: [Auth]
-      summary: Обновление access-токена
-      responses:
-        '200':
-          description: OK
-        '401':
-          description: Неверный refresh
 
   /me:
     get:
@@ -115,6 +162,41 @@ paths:
         '200':
           description: Страница каталога
 
+  /recommendations:
+    get:
+      tags: [Recommendations]
+      summary: Рекомендации вкладов по сумме, сроку и профилю риска
+      parameters:
+        - name: amount
+          in: query
+          required: true
+          description: Сумма вклада (RUB)
+          schema: { type: number, minimum: 0, exclusiveMinimum: true }
+        - name: term_months
+          in: query
+          required: true
+          description: Планируемый срок в месяцах (сопоставляется с диапазоном срока продукта в днях)
+          schema: { type: integer, minimum: 1, maximum: 120 }
+        - name: risk
+          in: query
+          required: true
+          description: Профиль терпимости к жёстким условиям досрочного снятия
+          schema:
+            type: string
+            enum: [low, medium]
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, minimum: 1, maximum: 50 }
+      responses:
+        '200':
+          description: Ранжированный список с оценочным доходом за срок
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationsResponse'
+        '400':
+          description: Неверные параметры
+
   /catalog/deposits/{id}:
     get:
       tags: [Catalog]
@@ -140,28 +222,6 @@ paths:
           description: Задача принята
         '403':
           description: Нет прав
-
-  /deposits:
-    get:
-      tags: [Deposits]
-      summary: Вклады пользователя
-      security: [{ bearerAuth: [] }]
-      responses:
-        '200':
-          description: Список
-    post:
-      tags: [Deposits]
-      summary: Добавить вклад (из каталога или вручную)
-      security: [{ bearerAuth: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateUserDepositRequest'
-      responses:
-        '201':
-          description: Создан
 
   /deposits/{id}:
     get:
@@ -245,6 +305,36 @@ components:
       bearerFormat: JWT
 
   schemas:
+    TokenResponse:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, example: 86400 }
+
+    DepositAnalyticsReport:
+      type: object
+      required:
+        [total_balance, profit_1m, profit_3m, profit_6m, profit_1y, by_bank]
+      properties:
+        total_balance: { type: number, description: Сумма тел вкладов в RUB }
+        profit_1m: { type: number, description: Суммарный прогноз чистого дохода за 1 мес }
+        profit_3m: { type: number }
+        profit_6m: { type: number }
+        profit_1y: { type: number }
+        by_bank:
+          type: array
+          items:
+            type: object
+            required: [bank_name, balance, profit_1m, profit_3m, profit_6m, profit_1y]
+            properties:
+              bank_name: { type: string }
+              balance: { type: number }
+              profit_1m: { type: number }
+              profit_3m: { type: number }
+              profit_6m: { type: number }
+              profit_1y: { type: number }
+
     RegisterRequest:
       type: object
       required: [email, password]
@@ -277,6 +367,42 @@ components:
         opened_at: { type: string, format: date }
         maturity_at: { type: string, format: date, nullable: true }
         notes: { type: string, nullable: true }
+    RecommendationsResponse:
+      type: object
+      required: [params, items]
+      properties:
+        params:
+          type: object
+          properties:
+            amount: { type: number }
+            term_months: { type: integer }
+            risk: { type: string, enum: [low, medium] }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              bank_name: { type: string }
+              product_name: { type: string }
+              interest_rate_annual: { type: number }
+              term_days_min: { type: integer, nullable: true }
+              term_days_max: { type: integer, nullable: true }
+              capitalization:
+                type: string
+                enum: [none, monthly, quarterly, annual, at_maturity]
+              min_amount: { type: number, nullable: true }
+              withdrawal_strictness:
+                type: string
+                enum: [unknown, flexible, moderate, strict]
+                description: Гибкость / штрафы при досрочном снятии
+              score:
+                type: number
+                description: Внутренняя оценка для сортировки (не сравнивать между разными запросами)
+              estimated_profit_rub: { type: number }
+              yield_fraction: { type: number }
+              risk_adjust_factor: { type: number }
+
     PatchUserDepositRequest:
       type: object
       properties:
