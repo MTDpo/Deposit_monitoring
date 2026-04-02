@@ -1,0 +1,7 @@
+/bin/
+/dist/
+/web/node_modules/
+.env
+*.exe
+*.test
+coverage.out
