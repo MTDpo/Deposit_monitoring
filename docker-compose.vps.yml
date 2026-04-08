@@ -1,0 +1,37 @@
+# Стек для VPS: API из GHCR + Postgres. Секреты задаются на сервере (.env рядом с этим файлом).
+# Переменные DEPLOY_TAG и GHCR_IMAGE задаёт CI при деплое; остальное — в .env на VPS.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rfmonitor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env on the server}
+      POSTGRES_DB: rfmonitor
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rfmonitor -d rfmonitor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  api:
+    image: ${GHCR_IMAGE:?}:${DEPLOY_TAG:?}
+    pull_policy: always
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://rfmonitor:${POSTGRES_PASSWORD}@postgres:5432/rfmonitor?sslmode=disable
+      HTTP_ADDR: ":8080"
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env on the server}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

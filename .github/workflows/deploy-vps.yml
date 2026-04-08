@@ -1,0 +1,65 @@
+name: Deploy VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Тег образа в GHCR (latest, develop или short SHA)"
+        required: true
+        default: "develop"
+
+concurrency:
+  group: deploy-vps-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image and paths
+        id: ctx
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          name=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${owner}/${name}" >> "$GITHUB_OUTPUT"
+          path="${{ secrets.VPS_DEPLOY_PATH }}"
+          if [ -z "$path" ]; then path="/opt/rf-deposit-monitor"; fi
+          echo "deploy_path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Upload compose and migrations
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_SSH_PORT || '22' }}
+          source: "docker-compose.vps.yml,migrations"
+          target: ${{ steps.ctx.outputs.deploy_path }}
+          overwrite: true
+
+      - name: Pull and restart on VPS
+        uses: appleboy/ssh-action@v1.2.1
+        env:
+          DEPLOY_PATH: ${{ steps.ctx.outputs.deploy_path }}
+          GHCR_IMAGE: ${{ steps.ctx.outputs.image }}
+          DEPLOY_TAG: ${{ github.event.inputs.image_tag }}
+          GHCR_USER: ${{ secrets.GHCR_PULL_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_SSH_PORT || '22' }}
+          envs: DEPLOY_PATH,GHCR_IMAGE,DEPLOY_TAG,GHCR_USER,GHCR_TOKEN
+          script: |
+            set -eu
+            cd "$DEPLOY_PATH"
+            if [ -n "${GHCR_TOKEN:-}" ] && [ -n "${GHCR_USER:-}" ]; then
+              echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            fi
+            export GHCR_IMAGE="$GHCR_IMAGE"
+            export DEPLOY_TAG="$DEPLOY_TAG"
+            docker compose -f docker-compose.vps.yml pull api
+            docker compose -f docker-compose.vps.yml up -d

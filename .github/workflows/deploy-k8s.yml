@@ -1,0 +1,61 @@
+name: Deploy Kubernetes
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Тег образа в GHCR (latest, develop или short SHA)"
+        required: true
+        default: "develop"
+
+concurrency:
+  group: deploy-k8s-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name (lowercase)
+        id: img
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          name=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+          echo "full=ghcr.io/${owner}/${name}" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.31.0"
+
+      - name: Kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+
+      - name: Apply manifests
+        env:
+          K8S_NAMESPACE: ${{ secrets.K8S_NAMESPACE }}
+          IMAGE: ${{ steps.img.outputs.full }}
+          TAG: ${{ github.event.inputs.image_tag }}
+        run: |
+          set -eu
+          NS="${K8S_NAMESPACE:-rf-deposit-monitor}"
+          kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+          WORK="$(mktemp -d)"
+          cp deploy/k8s/deployment.yaml deploy/k8s/service.yaml "$WORK/"
+          {
+            echo "apiVersion: kustomize.config.k8s.io/v1beta1"
+            echo "kind: Kustomization"
+            echo "namespace: $NS"
+            echo "resources:"
+            echo "  - deployment.yaml"
+            echo "  - service.yaml"
+            echo "images:"
+            echo "  - name: rf-deposit-monitor/api"
+            echo "    newName: $IMAGE"
+            echo "    newTag: $TAG"
+          } > "$WORK/kustomization.yaml"
+          kubectl apply -k "$WORK"
+          kubectl rollout status deployment/rf-deposit-api -n "$NS" --timeout=120s
