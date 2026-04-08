@@ -1,0 +1,13 @@
+.git
+.github
+bin
+dist
+web/node_modules
+docs
+*.md
+.env
+.env.*
+!.env.example
+*.exe
+*.test
+coverage.out
